@@ -76,3 +76,7 @@ Verify on two updated browsers with one test account: create a formatted note, w
 ### Note colors and highlights
 
 Select text in My notes, then choose a text color or highlight from the toolbar. Clear format removes formatting. Colors are saved as validated RGB values in the existing notebook JSON, so no SQL migration is needed. Refresh all devices before editing colored notes: older clients may reject the new span formatting or discard color attributes. Export a backup first. Verify color persistence after refresh and on another synced device.
+
+### Links in notes
+
+Paste a standalone HTTP(S) website URL to create a link automatically; select text before pasting to turn it into a hyperlink. Use Link to insert or edit a URL, Unlink to remove it, and Open link or Ctrl/Command-click to open it safely in a new tab. Links are stored as validated structured note data. Other pasted text remains plain text. Refresh all devices before editing links; old versions may reject the new anchor format. No SQL migration is needed.

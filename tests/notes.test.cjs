@@ -55,3 +55,18 @@ test('colors and highlights survive validation and note merges; invalid CSS is r
  assert.ok(html.includes('data-note-command="foreColor"'));
  assert.ok(html.includes('data-note-command="hiliteColor"'));
 });
+
+test('website links survive backup validation and reject unsafe URLs',()=>{
+ const body=[{tag:'a',href:'https://example.com/notes?q=1',children:['Study notes']}];
+ assert.deepEqual(notes.cleanBody(body),body);
+ const a={...note('a'),body};
+ assert.deepEqual(app.validate(JSON.parse(JSON.stringify({...app.blank(),notebook:[a]}))).notebook,[a]);
+ assert.deepEqual(notes.merge([], [a]),[a]);
+ assert.equal(notes.safeHref('www.example.com'),'https://www.example.com/');
+ for(const href of ['javascript:alert(1)','data:text/html,x','file:///tmp/x','https://user:pass@example.com','https://example.com/\ntext','https://']){
+   assert.equal(notes.safeHref(href),null);
+   assert.throws(()=>notes.cleanBody([{tag:'a',href,children:['x']}]));
+ }
+ assert.ok(html.includes('data-note-command="createLink"'));
+ assert.ok(html.includes('data-note-command="openLink"'));
+});
