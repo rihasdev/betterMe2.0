@@ -69,6 +69,40 @@ function scheduleReview(previous,rating,now=Date.now()){
 function dueNotes(input,now=Date.now()){
   return input.filter(n=>!n.deleted&&n.review&&Date.parse(n.review.due)<=now).sort((a,b)=>a.review.due.localeCompare(b.review.due)||a.id.localeCompare(b.id));
 }
+function cleanOrganization(n){
+  const out={};
+  if(n.folder!==undefined){
+    if(typeof n.folder!=='string'||n.folder.length>80)throw Error('Invalid note folder');
+    if(n.folder.trim())out.folder=n.folder.trim();
+  }
+  if(n.tags!==undefined){
+    if(!Array.isArray(n.tags)||n.tags.length>20||n.tags.some(t=>typeof t!=='string'||t.length>40))throw Error('Maximum 20 tags, 40 characters each');
+    const seen=new Set(),tags=[];
+    for(const t of n.tags){const value=t.trim().replace(/^#+/,'').trim(),key=value.toLowerCase();if(value&&!seen.has(key)){seen.add(key);tags.push(value)}}
+    if(tags.length)out.tags=tags;
+  }
+  for(const k of ['pinned','inbox']){
+    if(n[k]!==undefined&&typeof n[k]!=='boolean')throw Error('Invalid note organization');
+    if(n[k]===true)out[k]=true;
+  }
+  if(out.folder)delete out.inbox;
+  return out;
+}
+function filterNotes(input,{query='',folder='',tag='',view='all',due=false,now=Date.now()}={}){
+  const terms=query.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  return input.filter(n=>{
+    if(n.deleted||(view==='inbox'&&!n.inbox)||(view==='pinned'&&!n.pinned)||(due&&(!n.review||Date.parse(n.review.due)>now)))return false;
+    if(folder&&folder.toLowerCase()!==(n.folder||'').toLowerCase())return false;
+    if(tag&&!(n.tags||[]).some(t=>t.toLowerCase()===tag.toLowerCase()))return false;
+    const text=[n.title,plain(n.body),n.folder||'',...(n.tags||[])].join(' ').toLowerCase();
+    return terms.every(t=>text.includes(t));
+  }).sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||(due?a.review.due.localeCompare(b.review.due):b.updatedAt.localeCompare(a.updatedAt))||a.id.localeCompare(b.id));
+}
+function captureNote(value,id,now=Date.now()){
+  const text=value.trim();if(!text)throw Error('Enter a thought, task or link first.');
+  const timestamp=new Date(now).toISOString(),href=safeHref(text);
+  return {id,title:text.split(/\r?\n/)[0].slice(0,100),body:href?[{tag:'a',href,children:[text]}]:[text],createdAt:timestamp,updatedAt:timestamp,deleted:false,inbox:true};
+}
 function clean(input){
   if(input===undefined)return [];
   if(!Array.isArray(input)||input.length>MAX)throw Error('Invalid notebook or too many notes (maximum 500 including deleted notes)');
@@ -78,6 +112,7 @@ function clean(input){
     seen.add(n.id);
     const out={id:n.id,title:n.deleted?'':n.title,body:n.deleted?[]:cleanBody(n.body),createdAt:n.createdAt,updatedAt:n.updatedAt,deleted:n.deleted};
     if(!n.deleted&&n.review!==undefined)out.review=cleanReview(n.review);
+    if(!n.deleted)Object.assign(out,cleanOrganization(n));
     return out;
   });
   if(JSON.stringify(result).length>MAX_TOTAL)throw Error('Notebook is too large. Export a backup before making more notes.');
@@ -132,6 +167,7 @@ function mount({root,get,set}){
   const dueLabel=$('notes-review-due'),dueOnly=$('notes-due-only'),reviewStatus=$('note-review-status'),reviewStart=$('note-review-start'),reviewStop=$('note-review-stop'),ratings=$('note-review-ratings'),notifyButton=$('notes-notify'),notifyStatus=$('notes-notify-status');
   const win=doc.defaultView, prefKey='better-me-review-notifications-v1',sentKey='better-me-review-notified-v1',soundKey='better-me-review-sound-v1',soundSentKey='better-me-review-sound-sent-v1';
   const soundToggle=$('notes-sound'),soundTest=$('notes-sound-test'),soundStatus=$('notes-sound-status');
+  const folderFilter=$('notes-folder-filter'),tagFilter=$('notes-tag-filter'),viewFilter=$('notes-view'),folderInput=$('note-folder'),tagInput=$('note-tags'),pinButton=$('note-pin'),inboxButton=$('note-inbox'),capture=$('notes-capture'),captureButton=$('notes-capture-save'),captureStatus=$('notes-capture-status'),folderList=$('notes-folder-list'),countLabel=$('notes-count');
   let audio=null;
   let selected=null, rendered=null, range=null, notifying=false, registration=null;
   function readPref(k,fallback){try{return JSON.parse(win.localStorage.getItem(k))??fallback}catch{return fallback}}
@@ -237,28 +273,79 @@ function mount({root,get,set}){
   doc.addEventListener('visibilitychange',()=>{if(!doc.hidden){reviewUI();checkReminder();if(dueOnly.checked)drawList()}});
   const current=()=>get().find(n=>n.id===selected&&!n.deleted);
   function tell(s){message.textContent=s}
+  function options(select,values,label){
+    const previous=select.value,unique=new Map();
+    for(const v of values)if(v&&!unique.has(v.toLowerCase()))unique.set(v.toLowerCase(),v);
+    const sorted=[...unique.values()].sort((a,b)=>a.localeCompare(b));
+    select.replaceChildren();
+    const first=doc.createElement('option');first.value='';first.textContent=label;select.append(first);
+    for(const value of sorted){const el=doc.createElement('option');el.value=value;el.textContent=value;select.append(el)}
+    select.value=sorted.find(v=>v.toLowerCase()===previous.toLowerCase())||'';
+    return sorted;
+  }
+  function organizationUI(){
+    const n=current();
+    folderInput.value=n?.folder||'';tagInput.value=(n?.tags||[]).join(', ');
+    pinButton.textContent=n?.pinned?'Unpin note':'Pin note';
+    pinButton.setAttribute('aria-pressed',String(!!n?.pinned));
+    inboxButton.textContent=n?.inbox?'Remove from inbox':'Move to inbox';
+    inboxButton.setAttribute('aria-pressed',String(!!n?.inbox));
+  }
+  function updateOrganization(patch){
+    const n=current();if(!n)return;
+    const next={...n,...patch,updatedAt:new Date(Math.max(Date.now(),Date.parse(n.updatedAt)+1)).toISOString()};
+    commit(next);organizationUI();
+  }
+  folderInput.onchange=()=>updateOrganization({folder:folderInput.value,inbox:folderInput.value.trim()?false:!!current()?.inbox});
+  tagInput.onchange=()=>updateOrganization({tags:tagInput.value.split(',').map(s=>s.trim()).filter(Boolean)});
+  pinButton.onclick=()=>updateOrganization({pinned:!current()?.pinned});
+  inboxButton.onclick=()=>{const n=current();if(n)updateOrganization(n.inbox?{inbox:false}:{inbox:true,folder:''})};
+  for(const control of [folderFilter,tagFilter,viewFilter])control.onchange=drawList;
+  function resetFilters(){search.value='';folderFilter.value='';tagFilter.value='';viewFilter.value='all';dueOnly.checked=false}
+  $('notes-clear-filters').onclick=()=>{resetFilters();drawList()};
+  function newId(){return globalThis.crypto?.randomUUID?.()||('note-'+Date.now()+'-'+Math.random().toString(36).slice(2))}
+  let pendingCapture=null;
+  captureButton.onclick=()=>{
+    const value=capture.value;
+    try{
+      const n=captureNote(value,pendingCapture?.value===value?pendingCapture.id:newId());
+      pendingCapture={id:n.id,value};
+      const all=clean([...get().filter(x=>x.id!==n.id),n]);
+      const ok=set(all);
+      if(!ok){captureStatus.textContent='Not saved permanently. Your text is retained; export a backup.';drawList();return}
+      pendingCapture=null;capture.value='';captureStatus.textContent='Captured to Inbox.';resetFilters();viewFilter.value='inbox';selected=n.id;rendered=null;render();
+    }catch(e){captureStatus.textContent=e.message}
+  };
+  capture.addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();captureButton.click()}});
   function drawList(){
-    const q=search.value.trim().toLowerCase();
-    const candidates=dueOnly.checked?dueNotes(get()):get().filter(n=>!n.deleted);
-    const visible=candidates.filter(n=>!q||(n.title+' '+plain(n.body)).toLowerCase().includes(q)).sort((a,b)=>dueOnly.checked?a.review.due.localeCompare(b.review.due):b.updatedAt.localeCompare(a.updatedAt)||a.id.localeCompare(b.id));
+    const q=search.value.trim();
+    const all=get().filter(n=>!n.deleted);
+    const folders=options(folderFilter,all.map(n=>n.folder),'All folders');
+    options(tagFilter,all.flatMap(n=>n.tags||[]),'All tags');
+    folderList.replaceChildren();
+    for(const name of folders){const option=doc.createElement('option');option.value=name;folderList.append(option)}
+    const visible=filterNotes(all,{query:q,folder:folderFilter.value,tag:tagFilter.value,view:viewFilter.value,due:dueOnly.checked});
+    countLabel.textContent=visible.length+' / '+all.length+' notes · '+all.filter(n=>n.inbox).length+' in inbox';
     list.replaceChildren();
     for(const n of visible){
       const b=doc.createElement('button');b.type='button';b.className='note-item';b.setAttribute('aria-pressed',String(n.id===selected));
-      const name=doc.createElement('strong');name.textContent=n.title.trim()||'Untitled note';
+      const name=doc.createElement('strong');name.textContent=(n.pinned?'📌 ':'')+(n.title.trim()||'Untitled note');
       const date=doc.createElement('small');date.textContent=new Date(n.updatedAt).toLocaleString();
       const preview=doc.createElement('small');preview.textContent=plain(n.body).trim().slice(0,100)||'Empty note';
       b.append(name,date,preview);
+      const labels=[n.inbox?'Inbox':'',n.folder||'',...(n.tags||[]).map(t=>'#'+t)].filter(Boolean);
+      if(labels.length){const meta=doc.createElement('small');meta.className='note-labels';meta.textContent=labels.join(' · ');b.append(meta)}
       if(n.review){const review=doc.createElement('small');review.textContent=Date.parse(n.review.due)<=Date.now()?'Review due':'Review '+new Date(n.review.due).toLocaleDateString();b.append(review)}
       b.onclick=()=>{selected=n.id;range=null;render();tell('')};list.append(b);
     }
-    if(!visible.length){const p=doc.createElement('small');p.textContent=q?'No matching notes.':dueOnly.checked?'No reviews due.':'No notes yet.';list.append(p)}
+    if(!visible.length){const p=doc.createElement('small');p.textContent=q||folderFilter.value||tagFilter.value||viewFilter.value!=='all'?'No matching notes.':dueOnly.checked?'No reviews due.':'No notes yet.';list.append(p)}
   }
   function render(){
     const n=current();panel.hidden=!n;empty.hidden=!!n;
     if(n){
       const signature=JSON.stringify(n);
-      if(rendered!==signature){title.value=n.title;toDOM(editor,n.body);rendered=signature;range=null}
-    }else{selected=null;rendered=null;range=null;title.value='';editor.replaceChildren()}
+      if(rendered!==signature){title.value=n.title;toDOM(editor,n.body);rendered=signature;range=null;organizationUI()}
+    }else{selected=null;rendered=null;range=null;title.value='';editor.replaceChildren();organizationUI()}
     drawList();reviewUI();checkReminder();
   }
   function commit(next){
@@ -281,8 +368,8 @@ function mount({root,get,set}){
     rendered=null;render();tell('Edit not saved: notebook or formatting limit reached. Split long notes into smaller ones.');
   }
   $('note-new').onclick=()=>{
-    const now=new Date().toISOString(),id=globalThis.crypto?.randomUUID?.()||('note-'+Date.now()+'-'+Math.random().toString(36).slice(2));
-    if(commit({id,title:'',body:[],createdAt:now,updatedAt:now,deleted:false})){selected=id;rendered=null;search.value='';dueOnly.checked=false;render();title.focus()}
+    const now=new Date().toISOString(),id=newId(),folder=folderFilter.value;
+    if(commit({id,title:'',body:[],createdAt:now,updatedAt:now,deleted:false,...(folder?{folder}:{})})){selected=id;rendered=null;resetFilters();render();title.focus()}
   };
   $('note-delete').onclick=()=>{
     const n=current();if(!n||!root.ownerDocument.defaultView.confirm('Delete this note from this device and synced copies?'))return;
@@ -364,6 +451,6 @@ function mount({root,get,set}){
   editor.addEventListener('drop',e=>e.preventDefault());
   render();return {render};
 }
-const api={clean,cleanBody,conflicts,merge,plain,mount,safeHref,scheduleReview,dueNotes};
+const api={clean,cleanBody,conflicts,merge,plain,mount,safeHref,scheduleReview,dueNotes,filterNotes,captureNote};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.BetterMeNotes=api;
 })(globalThis);

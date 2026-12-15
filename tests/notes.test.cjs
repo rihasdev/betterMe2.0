@@ -95,3 +95,26 @@ test('review sound has separate opt-in and test controls',()=>{
  assert.ok(html.includes('id="notes-sound-test"'));
  assert.ok(html.includes('id="notes-sound-status"'));
 });
+
+test('organization survives backup validation and merges',()=>{
+ const a={...note('a'),folder:' Power BI ',tags:['DAX','#Interview','dax'],pinned:true,inbox:true};
+ const b=notes.clean([a])[0];
+ assert.equal(b.folder,'Power BI');assert.deepEqual(b.tags,['DAX','Interview']);assert.equal(b.pinned,true);assert.equal(b.inbox,undefined);
+ assert.deepEqual(app.validate(JSON.parse(JSON.stringify({...app.blank(),notebook:[b]}))).notebook,[b]);
+ assert.deepEqual(notes.merge([], [b]),[b]);
+ assert.equal(notes.clean([{...b,deleted:true}])[0].folder,undefined);
+ assert.throws(()=>notes.clean([{...a,tags:['x'.repeat(41)]}]));
+});
+test('quick capture and combined filters, pinned first',()=>{
+ const t=Date.parse(now);
+ const a=notes.captureNote('Learn SQL joins','a',t);
+ const b={...note('b','Context transition'),folder:'Power BI',tags:['DAX'],pinned:true};
+ const c={...note('c','SQL'),folder:'Power BI',tags:['DAX'],review:notes.scheduleReview(undefined,'start',t)};
+ assert.equal(a.inbox,true);assert.equal(a.title,'Learn SQL joins');
+ assert.deepEqual(notes.filterNotes([a,b,c],{view:'inbox'}),[a]);
+ assert.deepEqual(notes.filterNotes([a,b,c],{folder:'power bi',tag:'dax'}),[b,c]);
+ assert.deepEqual(notes.filterNotes([a,b,c],{query:'context dax'}),[b]);
+ assert.deepEqual(notes.filterNotes([a,b,c],{due:true,now:t}),[c]);
+ assert.equal(notes.captureNote('https://example.com','d',t).body[0].tag,'a');
+ for(const id of ['notes-capture','notes-view','notes-folder-filter','notes-tag-filter','note-pin'])assert.ok(html.includes('id="'+id+'"'));
+});

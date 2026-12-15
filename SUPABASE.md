@@ -88,3 +88,7 @@ Enable spaced repetition for any note, then rate recall Again (10 minutes), Hard
 ### Optional review sound
 
 Enable Review reminder sound in My notes and press Test sound to hear the two-tone chime. The setting and delivered-sound history are local to each browser. The chime works independently of system notification permission while the page is active, uses media volume, and requires a user gesture after reload to unlock browser audio. Browser suspension, mute, and closing the page can prevent playback. No audio files or external services are needed. A due batch chimes once per review schedule on that device, not every minute.
+
+### Quick capture and note organization
+
+Use Quick capture to save a thought, task or link in the Notes Inbox. Assign a folder by typing its name, add comma-separated tags, or pin important notes. Folders are single-level labels created by assigning them to a note; empty folders are not retained. Search matches all words across title, body, folder and tags. Combine filters for inbox, pinned, folder, tag and due reviews. Pinning puts matching notes first. Organization metadata is stored with the note, included in backup and sync, and needs no SQL migration. Export a backup and refresh every device before organizing notes: older clients may strip the new fields.
