@@ -218,6 +218,7 @@ function mount({root,get,set}){
     dueLabel.textContent=due.length+' due for review';
     reviewStart.hidden=!!r;reviewStop.hidden=!r;ratings.hidden=!r;
     reviewStatus.textContent=r?(Date.parse(r.due)<=Date.now()?'Due now':'Next review: '+new Date(r.due).toLocaleString())+' · '+r.count+' reviews':'Enable spaced repetition for this note.';
+    $('notes-review-brief').textContent=r?(Date.parse(r.due)<=Date.now()?'Due now':new Date(r.due).toLocaleDateString()):'Not scheduled';
     const enabled=readPref(prefKey,false);
     notifyButton.textContent=enabled?'Disable browser reminders':'Enable browser reminders';
   }
@@ -283,6 +284,32 @@ function mount({root,get,set}){
     select.value=sorted.find(v=>v.toLowerCase()===previous.toLowerCase())||'';
     return sorted;
   }
+  const folderNav=$('notes-folder-nav'),tagNav=$('notes-tag-nav'),breadcrumbs=$('notes-breadcrumb'),metaTags=$('notes-meta-tags');
+  const viewButtons=[...root.querySelectorAll('[data-notes-view]')];
+  function mobileEditor(open){root.classList.toggle('notes-mobile-edit',open)}
+  function focusMode(open){
+    root.classList.toggle('notes-focus',open);doc.body.classList.toggle('notes-focus-active',open);
+    $('notes-focus').setAttribute('aria-pressed',String(open));$('notes-focus').textContent=open?'Exit focus':'Focus';
+    if(open){mobileEditor(true);editor.focus()}
+  }
+  $('notes-focus').onclick=()=>focusMode(!root.classList.contains('notes-focus'));
+  $('notes-back').onclick=()=>{focusMode(false);mobileEditor(false)};
+  doc.addEventListener('keydown',e=>{if(e.key==='Escape'){focusMode(false);for(const d of root.querySelectorAll('.notes-pop[open]'))d.open=false}});
+  doc.addEventListener('click',e=>{for(const d of root.querySelectorAll('.notes-pop[open]'))if(!d.contains(e.target))d.open=false});
+  for(const b of viewButtons)b.onclick=()=>{
+    resetFilters();const view=b.dataset.notesView;if(view==='due')dueOnly.checked=true;else viewFilter.value=view;
+    mobileEditor(false);drawList();
+  };
+  dueLabel.onclick=()=>{resetFilters();dueOnly.checked=true;mobileEditor(false);drawList()};
+  function navChoices(container,values,select,prefix){
+    container.replaceChildren();
+    for(const value of values){
+      const b=doc.createElement('button');b.type='button';b.textContent=prefix+value;
+      b.setAttribute('aria-pressed',String(select.value.toLowerCase()===value.toLowerCase()));
+      b.onclick=()=>{select.value=select.value===value?'':value;mobileEditor(false);drawList()};container.append(b);
+    }
+    if(!values.length){const hint=doc.createElement('small');hint.textContent='None yet';container.append(hint)}
+  }
   function organizationUI(){
     const n=current();
     folderInput.value=n?.folder||'';tagInput.value=(n?.tags||[]).join(', ');
@@ -290,6 +317,7 @@ function mount({root,get,set}){
     pinButton.setAttribute('aria-pressed',String(!!n?.pinned));
     inboxButton.textContent=n?.inbox?'Remove from inbox':'Move to inbox';
     inboxButton.setAttribute('aria-pressed',String(!!n?.inbox));
+    breadcrumbs.textContent=n?.folder||(n?.inbox?'Inbox':'Unfiled');metaTags.replaceChildren();for(const t of n?.tags||[]){const chip=doc.createElement('span');chip.className='notes-tag-chip';chip.textContent='#'+t;metaTags.append(chip)}
   }
   function updateOrganization(patch){
     const n=current();if(!n)return;
@@ -313,7 +341,7 @@ function mount({root,get,set}){
       const all=clean([...get().filter(x=>x.id!==n.id),n]);
       const ok=set(all);
       if(!ok){captureStatus.textContent='Not saved permanently. Your text is retained; export a backup.';drawList();return}
-      pendingCapture=null;capture.value='';captureStatus.textContent='Captured to Inbox.';resetFilters();viewFilter.value='inbox';selected=n.id;rendered=null;render();
+      pendingCapture=null;capture.value='';captureStatus.textContent='Captured to Inbox.';$('notes-capture-pop').open=false;resetFilters();viewFilter.value='inbox';selected=n.id;rendered=null;mobileEditor(true);render();
     }catch(e){captureStatus.textContent=e.message}
   };
   capture.addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();captureButton.click()}});
@@ -321,7 +349,9 @@ function mount({root,get,set}){
     const q=search.value.trim();
     const all=get().filter(n=>!n.deleted);
     const folders=options(folderFilter,all.map(n=>n.folder),'All folders');
-    options(tagFilter,all.flatMap(n=>n.tags||[]),'All tags');
+    const allTags=options(tagFilter,all.flatMap(n=>n.tags||[]),'All tags');
+    navChoices(folderNav,folders,folderFilter,'▱ ');navChoices(tagNav,allTags,tagFilter,'#');
+    for(const b of viewButtons){const v=b.dataset.notesView;b.setAttribute('aria-pressed',String(v==='due'?dueOnly.checked:!dueOnly.checked&&viewFilter.value===v));}
     folderList.replaceChildren();
     for(const name of folders){const option=doc.createElement('option');option.value=name;folderList.append(option)}
     const visible=filterNotes(all,{query:q,folder:folderFilter.value,tag:tagFilter.value,view:viewFilter.value,due:dueOnly.checked});
@@ -336,7 +366,7 @@ function mount({root,get,set}){
       const labels=[n.inbox?'Inbox':'',n.folder||'',...(n.tags||[]).map(t=>'#'+t)].filter(Boolean);
       if(labels.length){const meta=doc.createElement('small');meta.className='note-labels';meta.textContent=labels.join(' · ');b.append(meta)}
       if(n.review){const review=doc.createElement('small');review.textContent=Date.parse(n.review.due)<=Date.now()?'Review due':'Review '+new Date(n.review.due).toLocaleDateString();b.append(review)}
-      b.onclick=()=>{selected=n.id;range=null;render();tell('')};list.append(b);
+      b.onclick=()=>{selected=n.id;range=null;mobileEditor(true);$('notes-properties-pop').open=false;$('notes-review-pop').open=false;render();tell('')};list.append(b);
     }
     if(!visible.length){const p=doc.createElement('small');p.textContent=q||folderFilter.value||tagFilter.value||viewFilter.value!=='all'?'No matching notes.':dueOnly.checked?'No reviews due.':'No notes yet.';list.append(p)}
   }
@@ -369,11 +399,11 @@ function mount({root,get,set}){
   }
   $('note-new').onclick=()=>{
     const now=new Date().toISOString(),id=newId(),folder=folderFilter.value;
-    if(commit({id,title:'',body:[],createdAt:now,updatedAt:now,deleted:false,...(folder?{folder}:{})})){selected=id;rendered=null;resetFilters();render();title.focus()}
+    if(commit({id,title:'',body:[],createdAt:now,updatedAt:now,deleted:false,...(folder?{folder}:{})})){selected=id;rendered=null;resetFilters();mobileEditor(true);render();title.focus()}
   };
   $('note-delete').onclick=()=>{
     const n=current();if(!n||!root.ownerDocument.defaultView.confirm('Delete this note from this device and synced copies?'))return;
-    if(commit({...n,deleted:true,title:'',body:[],updatedAt:new Date(Math.max(Date.now(),Date.parse(n.updatedAt)+1)).toISOString()})){selected=null;render();tell('Note deleted locally. Cloud sync will include the deletion.')}
+    if(commit({...n,deleted:true,title:'',body:[],updatedAt:new Date(Math.max(Date.now(),Date.parse(n.updatedAt)+1)).toISOString()})){selected=null;focusMode(false);mobileEditor(false);$('notes-properties-pop').open=false;render();tell('Note deleted locally. Cloud sync will include the deletion.')}
   };
   search.oninput=drawList;title.oninput=change;editor.oninput=change;
   function remember(){
@@ -449,7 +479,7 @@ function mount({root,get,set}){
     }catch{tell('Paste failed. Try a smaller selection.')}
   });
   editor.addEventListener('drop',e=>e.preventDefault());
-  render();return {render};
+  render();return {render,leave:()=>{focusMode(false);for(const d of root.querySelectorAll('.notes-pop[open]'))d.open=false}};
 }
 const api={clean,cleanBody,conflicts,merge,plain,mount,safeHref,scheduleReview,dueNotes,filterNotes,captureNote};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.BetterMeNotes=api;

@@ -113,8 +113,13 @@ test('quick capture and combined filters, pinned first',()=>{
  assert.equal(a.inbox,true);assert.equal(a.title,'Learn SQL joins');
  assert.deepEqual(notes.filterNotes([a,b,c],{view:'inbox'}),[a]);
  assert.deepEqual(notes.filterNotes([a,b,c],{folder:'power bi',tag:'dax'}),[b,c]);
- assert.deepEqual(notes.filterNotes([a,b,c],{query:'context dax'}),[b]);
+ assert.deepEqual(notes.filterNotes([a,b,c],{query:'transition dax'}),[b]);
  assert.deepEqual(notes.filterNotes([a,b,c],{due:true,now:t}),[c]);
  assert.equal(notes.captureNote('https://example.com','d',t).body[0].tag,'a');
  for(const id of ['notes-capture','notes-view','notes-folder-filter','notes-tag-filter','note-pin'])assert.ok(html.includes('id="'+id+'"'));
+});
+
+test('compact notes workspace retains all editor and reminder controls',()=>{
+ for(const id of ['notes-folder-nav','notes-tag-nav','notes-back','notes-focus','notes-reminder-pop','notes-capture-pop','notes-review-pop','notes-properties-pop','notes-review-brief','note-editor','notes-sound','note-pin','note-inbox','note-delete'])assert.equal((html.match(new RegExp('id="'+id+'"','g'))||[]).length,1,id);
+ assert.ok(html.includes('notes-mobile-edit'));assert.ok(html.includes('notes-focus-active'));
 });

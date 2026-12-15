@@ -92,3 +92,7 @@ Enable Review reminder sound in My notes and press Test sound to hear the two-to
 ### Quick capture and note organization
 
 Use Quick capture to save a thought, task or link in the Notes Inbox. Assign a folder by typing its name, add comma-separated tags, or pin important notes. Folders are single-level labels created by assigning them to a note; empty folders are not retained. Search matches all words across title, body, folder and tags. Combine filters for inbox, pinned, folder, tag and due reviews. Pinning puts matching notes first. Organization metadata is stored with the note, included in backup and sync, and needs no SQL migration. Export a backup and refresh every device before organizing notes: older clients may strip the new fields.
+
+### Compact notes workspace
+
+Notes uses a three-pane desktop workspace (navigation, note list, editor), with independent scrolling. On narrow screens, the list and editor use separate views with a Back button. Reminder settings, quick capture, note properties, colors and extra formatting open only when requested. Focus mode expands the editor to the viewport. The review section is collapsible. All existing note fields and sync behavior are unchanged.
