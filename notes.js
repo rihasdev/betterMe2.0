@@ -130,10 +130,53 @@ function mount({root,get,set}){
   const doc=root.ownerDocument,$=id=>root.querySelector('#'+id);
   const list=$('notes-list'),search=$('notes-search'),title=$('note-title'),editor=$('note-editor'),panel=$('note-panel'),empty=$('notes-empty'),message=$('notes-status');
   const dueLabel=$('notes-review-due'),dueOnly=$('notes-due-only'),reviewStatus=$('note-review-status'),reviewStart=$('note-review-start'),reviewStop=$('note-review-stop'),ratings=$('note-review-ratings'),notifyButton=$('notes-notify'),notifyStatus=$('notes-notify-status');
-  const win=doc.defaultView, prefKey='better-me-review-notifications-v1',sentKey='better-me-review-notified-v1';
+  const win=doc.defaultView, prefKey='better-me-review-notifications-v1',sentKey='better-me-review-notified-v1',soundKey='better-me-review-sound-v1',soundSentKey='better-me-review-sound-sent-v1';
+  const soundToggle=$('notes-sound'),soundTest=$('notes-sound-test'),soundStatus=$('notes-sound-status');
+  let audio=null;
   let selected=null, rendered=null, range=null, notifying=false, registration=null;
   function readPref(k,fallback){try{return JSON.parse(win.localStorage.getItem(k))??fallback}catch{return fallback}}
   function writePref(k,v){try{win.localStorage.setItem(k,JSON.stringify(v));return true}catch{return false}}
+  async function unlockSound(){
+    const Audio=win.AudioContext||win.webkitAudioContext;
+    if(!Audio)throw Error('Audio is unavailable in this browser');
+    if(!audio||audio.state==='closed')audio=new Audio();
+    if(audio.state!=='running')await audio.resume();
+    if(audio.state!=='running')throw Error('Sound is blocked');
+  }
+  function chime(){
+    if(!audio||audio.state!=='running')return false;
+    const t=audio.currentTime;
+    for(const [freq,delay] of [[660,0],[880,0.21]]){
+      const osc=audio.createOscillator(),gain=audio.createGain(),start=t+delay;
+      osc.type='sine';osc.frequency.value=freq;
+      gain.gain.setValueAtTime(0,start);gain.gain.linearRampToValueAtTime(0.13,start+0.025);gain.gain.exponentialRampToValueAtTime(0.001,start+0.24);
+      osc.connect(gain);gain.connect(audio.destination);osc.onended=()=>{osc.disconnect();gain.disconnect()};osc.start(start);osc.stop(start+0.25);
+    }
+    return true;
+  }
+  function checkSound(){
+    if(!readPref(soundKey,false))return;
+    const due=dueNotes(get()),sent=readPref(soundSentKey,{});
+    if(!due.some(n=>sent?.[n.id]!==n.review.due))return;
+    if(!audio||audio.state!=='running'){soundStatus.textContent='Tap or click in the app to activate sound after opening it.';return}
+    // Record before playing so failed storage cannot cause repeating chimes.
+    const next={};for(const n of due)next[n.id]=n.review.due;
+    if(!writePref(soundSentKey,next)){soundStatus.textContent='Unable to save sound reminder history.';return}
+    try{if(chime())soundStatus.textContent='Review chime played. Sound requires the app to stay active.'}catch{soundStatus.textContent='Sound could not play.';writePref(soundSentKey,sent)}
+  }
+  soundToggle.checked=readPref(soundKey,false);
+  soundToggle.onchange=async()=>{
+    if(!writePref(soundKey,soundToggle.checked)){soundToggle.checked=readPref(soundKey,false);soundStatus.textContent='Unable to save sound preference.';return}
+    if(!soundToggle.checked){soundStatus.textContent='Review sound disabled.';return}
+    try{await unlockSound();if(soundToggle.checked){soundStatus.textContent='Review sound enabled on this device.';checkSound()}}
+    catch{soundStatus.textContent='Sound is blocked or unavailable. Try Test sound.'}
+  };
+  soundTest.onclick=async()=>{try{await unlockSound();if(chime())soundStatus.textContent='Test chime played. Adjust your device media volume if needed.'}catch{soundStatus.textContent='Sound is blocked or unavailable in this browser.'}};
+  function activateSound(){
+    if(readPref(soundKey,false)&&(!audio||audio.state!=='running'))unlockSound().then(checkSound).catch(()=>{});
+  }
+  doc.addEventListener('pointerdown',activateSound);
+  doc.addEventListener('keydown',activateSound);
   function reviewUI(){
     const n=current(),r=n?.review,due=dueNotes(get());
     dueLabel.textContent=due.length+' due for review';
@@ -160,6 +203,7 @@ function mount({root,get,set}){
     return registration.active?registration:null;
   }
   async function checkReminder(){
+    checkSound();
     if(notifying||!readPref(prefKey,false)||win.Notification?.permission!=='granted')return;
     const due=dueNotes(get()),sent=readPref(sentKey,{});
     const fresh=due.filter(n=>sent?.[n.id]!==n.review.due);

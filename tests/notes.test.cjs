@@ -89,3 +89,9 @@ test('spaced repetition schedules and due filters are deterministic',()=>{
  assert.throws(()=>notes.clean([{...a,review:{...good,stage:999}}]));
  assert.equal(notes.clean([{...a,deleted:true}])[0].review,undefined);
 });
+
+test('review sound has separate opt-in and test controls',()=>{
+ assert.ok(html.includes('id="notes-sound"'));
+ assert.ok(html.includes('id="notes-sound-test"'));
+ assert.ok(html.includes('id="notes-sound-status"'));
+});

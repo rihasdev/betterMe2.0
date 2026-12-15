@@ -84,3 +84,7 @@ Paste a standalone HTTP(S) website URL to create a link automatically; select te
 ### Spaced repetition and browser reminders
 
 Enable spaced repetition for any note, then rate recall Again (10 minutes), Hard (1 day), Good (1, 3, 7, 14, 30, 60, 90 days), or Easy (skip an interval). Review due dates and ratings are saved with the notebook and sync through existing backups; no SQL change is required. Refresh all devices before reviewing to avoid old clients stripping review metadata. Browser reminders are opt-in per device and contain only the number of due notes, not note content. The open page checks every minute and on resume; browser/OS suspension or closing the app may delay or prevent notifications. No server push or guaranteed closed-browser scheduling is implemented.
+
+### Optional review sound
+
+Enable Review reminder sound in My notes and press Test sound to hear the two-tone chime. The setting and delivered-sound history are local to each browser. The chime works independently of system notification permission while the page is active, uses media volume, and requires a user gesture after reload to unlock browser audio. Browser suspension, mute, and closing the page can prevent playback. No audio files or external services are needed. A due batch chimes once per review schedule on that device, not every minute.
