@@ -80,3 +80,7 @@ Select text in My notes, then choose a text color or highlight from the toolbar.
 ### Links in notes
 
 Paste a standalone HTTP(S) website URL to create a link automatically; select text before pasting to turn it into a hyperlink. Use Link to insert or edit a URL, Unlink to remove it, and Open link or Ctrl/Command-click to open it safely in a new tab. Links are stored as validated structured note data. Other pasted text remains plain text. Refresh all devices before editing links; old versions may reject the new anchor format. No SQL migration is needed.
+
+### Spaced repetition and browser reminders
+
+Enable spaced repetition for any note, then rate recall Again (10 minutes), Hard (1 day), Good (1, 3, 7, 14, 30, 60, 90 days), or Easy (skip an interval). Review due dates and ratings are saved with the notebook and sync through existing backups; no SQL change is required. Refresh all devices before reviewing to avoid old clients stripping review metadata. Browser reminders are opt-in per device and contain only the number of due notes, not note content. The open page checks every minute and on resume; browser/OS suspension or closing the app may delay or prevent notifications. No server push or guaranteed closed-browser scheduling is implemented.

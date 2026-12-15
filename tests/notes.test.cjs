@@ -70,3 +70,22 @@ test('website links survive backup validation and reject unsafe URLs',()=>{
  assert.ok(html.includes('data-note-command="createLink"'));
  assert.ok(html.includes('data-note-command="openLink"'));
 });
+
+test('spaced repetition schedules and due filters are deterministic',()=>{
+ const t=Date.parse(now),day=86400000;
+ const start=notes.scheduleReview(undefined,'start',t);
+ assert.equal(start.due,now);assert.equal(start.count,0);
+ const good=notes.scheduleReview(start,'good',t);
+ assert.equal(Date.parse(good.due),t+day);assert.equal(good.stage,1);
+ const second=notes.scheduleReview(good,'good',t+day);
+ assert.equal(Date.parse(second.due),t+4*day);
+ assert.equal(Date.parse(notes.scheduleReview(start,'easy',t).due),t+3*day);
+ assert.equal(Date.parse(notes.scheduleReview(second,'again',t).due),t+600000);
+ assert.equal(Date.parse(notes.scheduleReview(second,'hard',t).due),t+day);
+ const a={...note('a'),review:good};
+ assert.deepEqual(notes.dueNotes([a],t),[]);
+ assert.deepEqual(notes.dueNotes([a],t+day),[a]);
+ assert.deepEqual(app.validate(JSON.parse(JSON.stringify({...app.blank(),notebook:[a]}))).notebook,[a]);
+ assert.throws(()=>notes.clean([{...a,review:{...good,stage:999}}]));
+ assert.equal(notes.clean([{...a,deleted:true}])[0].review,undefined);
+});

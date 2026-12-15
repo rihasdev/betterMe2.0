@@ -47,6 +47,28 @@ function cleanBody(body){
   if(JSON.stringify(result).length>MAX_BODY)throw Error('Note is too large. Split it into smaller notes.');
   return result;
 }
+const reviewDays=[1,3,7,14,30,60,90];
+function cleanReview(r){
+  if(!object(r)||!iso(r.due)||!Number.isInteger(r.stage)||r.stage<0||r.stage>reviewDays.length||!Number.isInteger(r.count)||r.count<0||r.count>100000||!(r.last===null||iso(r.last)))throw Error('Invalid note review schedule');
+  return {due:r.due,stage:r.stage,count:r.count,last:r.last};
+}
+function scheduleReview(previous,rating,now=Date.now()){
+  if(!Number.isFinite(now))throw Error('Invalid review time');
+  const r=previous?cleanReview(previous):{due:new Date(now).toISOString(),stage:0,count:0,last:null};
+  if(rating==='start')return r;
+  let stage=r.stage,minutes;
+  if(rating==='again'){stage=0;minutes=10}
+  else if(rating==='hard'){stage=Math.max(0,stage-1);minutes=1440}
+  else if(rating==='good'||rating==='easy'){
+    const offset=rating==='easy'?1:0;
+    minutes=reviewDays[Math.min(stage+offset,reviewDays.length-1)]*1440;
+    stage=Math.min(stage+offset+1,reviewDays.length);
+  }else throw Error('Invalid review rating');
+  return {due:new Date(now+minutes*60000).toISOString(),stage,count:Math.min(100000,r.count+1),last:new Date(now).toISOString()};
+}
+function dueNotes(input,now=Date.now()){
+  return input.filter(n=>!n.deleted&&n.review&&Date.parse(n.review.due)<=now).sort((a,b)=>a.review.due.localeCompare(b.review.due)||a.id.localeCompare(b.id));
+}
 function clean(input){
   if(input===undefined)return [];
   if(!Array.isArray(input)||input.length>MAX)throw Error('Invalid notebook or too many notes (maximum 500 including deleted notes)');
@@ -54,7 +76,9 @@ function clean(input){
   const result=input.map(n=>{
     if(!object(n)||typeof n.id!=='string'||!/^[a-zA-Z0-9_-]{1,80}$/.test(n.id)||seen.has(n.id)||!iso(n.createdAt)||!iso(n.updatedAt)||typeof n.title!=='string'||n.title.length>200||typeof n.deleted!=='boolean')throw Error('Invalid or duplicate note');
     seen.add(n.id);
-    return {id:n.id,title:n.deleted?'':n.title,body:n.deleted?[]:cleanBody(n.body),createdAt:n.createdAt,updatedAt:n.updatedAt,deleted:n.deleted};
+    const out={id:n.id,title:n.deleted?'':n.title,body:n.deleted?[]:cleanBody(n.body),createdAt:n.createdAt,updatedAt:n.updatedAt,deleted:n.deleted};
+    if(!n.deleted&&n.review!==undefined)out.review=cleanReview(n.review);
+    return out;
   });
   if(JSON.stringify(result).length>MAX_TOTAL)throw Error('Notebook is too large. Export a backup before making more notes.');
   return result.sort((a,b)=>a.id.localeCompare(b.id));
@@ -105,21 +129,85 @@ function toDOM(root,body){
 function mount({root,get,set}){
   const doc=root.ownerDocument,$=id=>root.querySelector('#'+id);
   const list=$('notes-list'),search=$('notes-search'),title=$('note-title'),editor=$('note-editor'),panel=$('note-panel'),empty=$('notes-empty'),message=$('notes-status');
-  let selected=null, rendered=null, range=null;
+  const dueLabel=$('notes-review-due'),dueOnly=$('notes-due-only'),reviewStatus=$('note-review-status'),reviewStart=$('note-review-start'),reviewStop=$('note-review-stop'),ratings=$('note-review-ratings'),notifyButton=$('notes-notify'),notifyStatus=$('notes-notify-status');
+  const win=doc.defaultView, prefKey='better-me-review-notifications-v1',sentKey='better-me-review-notified-v1';
+  let selected=null, rendered=null, range=null, notifying=false, registration=null;
+  function readPref(k,fallback){try{return JSON.parse(win.localStorage.getItem(k))??fallback}catch{return fallback}}
+  function writePref(k,v){try{win.localStorage.setItem(k,JSON.stringify(v));return true}catch{return false}}
+  function reviewUI(){
+    const n=current(),r=n?.review,due=dueNotes(get());
+    dueLabel.textContent=due.length+' due for review';
+    reviewStart.hidden=!!r;reviewStop.hidden=!r;ratings.hidden=!r;
+    reviewStatus.textContent=r?(Date.parse(r.due)<=Date.now()?'Due now':'Next review: '+new Date(r.due).toLocaleString())+' · '+r.count+' reviews':'Enable spaced repetition for this note.';
+    const enabled=readPref(prefKey,false);
+    notifyButton.textContent=enabled?'Disable browser reminders':'Enable browser reminders';
+  }
+  function reviewChange(rating){
+    const n=current();if(!n)return;
+    const next={...n,updatedAt:new Date(Math.max(Date.now(),Date.parse(n.updatedAt)+1)).toISOString()};
+    if(rating==='stop')delete next.review;else next.review=scheduleReview(n.review,rating);
+    commit(next);
+  }
+  async function getRegistration(){
+    if(!win.navigator.serviceWorker)return null;
+    if(!registration)registration=await win.navigator.serviceWorker.register('./review-notifications-sw.js',{scope:'./review-notifications/'});
+    const worker=registration.installing||registration.waiting;
+    if(!registration.active&&worker)await new Promise((resolve,reject)=>{
+      const finish=()=>{worker.removeEventListener('statechange',check);resolve()};
+      const check=()=>{if(worker.state==='activated')finish();else if(worker.state==='redundant'){worker.removeEventListener('statechange',check);reject(Error('Notification worker unavailable'))}};
+      worker.addEventListener('statechange',check);check();
+    });
+    return registration.active?registration:null;
+  }
+  async function checkReminder(){
+    if(notifying||!readPref(prefKey,false)||win.Notification?.permission!=='granted')return;
+    const due=dueNotes(get()),sent=readPref(sentKey,{});
+    const fresh=due.filter(n=>sent?.[n.id]!==n.review.due);
+    if(!fresh.length)return;
+    notifying=true;
+    try{
+      const body=due.length+' note'+(due.length===1?' is':'s are')+' due for review. Open Better Me to revise.';
+      const reg=await getRegistration().catch(()=>null);
+      if(reg)await reg.showNotification('Better Me · Study reminder',{body,tag:'better-me-review',icon:new URL('./better-me-logo.png',win.location.href).href,data:{url:new URL('./#notes',win.location.href).href}});
+      else {const notification=new win.Notification('Better Me · Study reminder',{body,tag:'better-me-review'});notification.onclick=()=>{win.focus();win.location.hash='notes';notification.close()}}
+      const next={};for(const n of due)next[n.id]=n.review.due;
+      if(!writePref(sentKey,next))throw Error('Unable to remember sent reminders');
+      notifyStatus.textContent='Browser reminder sent. Keep the app open for scheduled checks.';
+    }catch{notifyStatus.textContent='Browser reminders unavailable on this device. Due notes are still shown in the app.';writePref(prefKey,false);reviewUI()}
+    finally{notifying=false}
+  }
+  notifyButton.onclick=async()=>{
+    if(readPref(prefKey,false)){writePref(prefKey,false);notifyStatus.textContent='Browser reminders disabled on this device.';reviewUI();return}
+    if(!win.isSecureContext||!win.Notification){notifyStatus.textContent='This browser does not support notifications here. Use HTTPS in a supported browser.';return}
+    try{
+      const permission=await win.Notification.requestPermission();
+      if(permission!=='granted'){notifyStatus.textContent='Notifications not allowed. You can change the permission in browser settings.';return}
+      if(!writePref(prefKey,true))throw Error('Cannot save preference');
+      notifyStatus.textContent='Enabled on this device. Keep the app open for scheduled checks.';reviewUI();await checkReminder();
+    }catch{notifyStatus.textContent='Could not enable browser reminders.'}
+  };
+  reviewStart.onclick=()=>reviewChange('start');reviewStop.onclick=()=>reviewChange('stop');
+  for(const b of ratings.querySelectorAll('[data-review-rating]'))b.onclick=()=>reviewChange(b.dataset.reviewRating);
+  dueOnly.onchange=()=>drawList();
+  win.setInterval(()=>{reviewUI();checkReminder();if(dueOnly.checked)drawList()},60000);
+  doc.addEventListener('visibilitychange',()=>{if(!doc.hidden){reviewUI();checkReminder();if(dueOnly.checked)drawList()}});
   const current=()=>get().find(n=>n.id===selected&&!n.deleted);
   function tell(s){message.textContent=s}
   function drawList(){
     const q=search.value.trim().toLowerCase();
-    const visible=get().filter(n=>!n.deleted&&(!q||(n.title+' '+plain(n.body)).toLowerCase().includes(q))).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt)||a.id.localeCompare(b.id));
+    const candidates=dueOnly.checked?dueNotes(get()):get().filter(n=>!n.deleted);
+    const visible=candidates.filter(n=>!q||(n.title+' '+plain(n.body)).toLowerCase().includes(q)).sort((a,b)=>dueOnly.checked?a.review.due.localeCompare(b.review.due):b.updatedAt.localeCompare(a.updatedAt)||a.id.localeCompare(b.id));
     list.replaceChildren();
     for(const n of visible){
       const b=doc.createElement('button');b.type='button';b.className='note-item';b.setAttribute('aria-pressed',String(n.id===selected));
       const name=doc.createElement('strong');name.textContent=n.title.trim()||'Untitled note';
       const date=doc.createElement('small');date.textContent=new Date(n.updatedAt).toLocaleString();
       const preview=doc.createElement('small');preview.textContent=plain(n.body).trim().slice(0,100)||'Empty note';
-      b.append(name,date,preview);b.onclick=()=>{selected=n.id;range=null;render();tell('')};list.append(b);
+      b.append(name,date,preview);
+      if(n.review){const review=doc.createElement('small');review.textContent=Date.parse(n.review.due)<=Date.now()?'Review due':'Review '+new Date(n.review.due).toLocaleDateString();b.append(review)}
+      b.onclick=()=>{selected=n.id;range=null;render();tell('')};list.append(b);
     }
-    if(!visible.length){const p=doc.createElement('small');p.textContent=q?'No matching notes.':'No notes yet.';list.append(p)}
+    if(!visible.length){const p=doc.createElement('small');p.textContent=q?'No matching notes.':dueOnly.checked?'No reviews due.':'No notes yet.';list.append(p)}
   }
   function render(){
     const n=current();panel.hidden=!n;empty.hidden=!!n;
@@ -127,14 +215,14 @@ function mount({root,get,set}){
       const signature=JSON.stringify(n);
       if(rendered!==signature){title.value=n.title;toDOM(editor,n.body);rendered=signature;range=null}
     }else{selected=null;rendered=null;range=null;title.value='';editor.replaceChildren()}
-    drawList();
+    drawList();reviewUI();checkReminder();
   }
   function commit(next){
     try{
       const all=clean([...get().filter(n=>n.id!==next.id),next]);
       const ok=set(all);
       rendered=JSON.stringify(all.find(n=>n.id===next.id));
-      drawList();tell(ok?'Saved on this device. See cloud sync status above.':'Not saved permanently — export a JSON backup before closing.');
+      drawList();reviewUI();checkReminder();tell(ok?'Saved on this device. See cloud sync status above.':'Not saved permanently — export a JSON backup before closing.');
       return true;
     }catch(e){tell(e.message);return false}
   }
@@ -150,7 +238,7 @@ function mount({root,get,set}){
   }
   $('note-new').onclick=()=>{
     const now=new Date().toISOString(),id=globalThis.crypto?.randomUUID?.()||('note-'+Date.now()+'-'+Math.random().toString(36).slice(2));
-    if(commit({id,title:'',body:[],createdAt:now,updatedAt:now,deleted:false})){selected=id;rendered=null;search.value='';render();title.focus()}
+    if(commit({id,title:'',body:[],createdAt:now,updatedAt:now,deleted:false})){selected=id;rendered=null;search.value='';dueOnly.checked=false;render();title.focus()}
   };
   $('note-delete').onclick=()=>{
     const n=current();if(!n||!root.ownerDocument.defaultView.confirm('Delete this note from this device and synced copies?'))return;
@@ -232,6 +320,6 @@ function mount({root,get,set}){
   editor.addEventListener('drop',e=>e.preventDefault());
   render();return {render};
 }
-const api={clean,cleanBody,conflicts,merge,plain,mount,safeHref};
+const api={clean,cleanBody,conflicts,merge,plain,mount,safeHref,scheduleReview,dueNotes};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.BetterMeNotes=api;
 })(globalThis);
