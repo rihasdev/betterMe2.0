@@ -41,3 +41,17 @@ test('editor and tab are wired into original state and save hook',()=>{
  assert.ok(html.includes("if(tab==='notes')notebookUI?.render()"));
  new Function(inline);
 });
+
+test('colors and highlights survive validation and note merges; invalid CSS is rejected',()=>{
+ const body=[{tag:'p',children:[{tag:'span',children:['colored'],color:'#B94F54',highlight:'rgb(228, 185, 71)'}]}];
+ const canonical=[{tag:'p',children:[{tag:'span',children:['colored'],color:'#b94f54',highlight:'#e4b947'}]}];
+ assert.deepEqual(notes.cleanBody(body),canonical);
+ const a={...note('a'),body:canonical};
+ assert.deepEqual(app.validate(JSON.parse(JSON.stringify({...app.blank(),notebook:[a]}))).notebook,[a]);
+ assert.deepEqual(notes.merge([], [a]),[a]);
+ assert.equal(notes.conflicts([note('a')],[a]).length,1);
+ assert.throws(()=>notes.cleanBody([{tag:'span',children:['x'],color:'url(javascript:alert(1))'}]));
+ assert.throws(()=>notes.cleanBody([{tag:'span',children:['x'],highlight:'rgb(999, 0, 0)'}]));
+ assert.ok(html.includes('data-note-command="foreColor"'));
+ assert.ok(html.includes('data-note-command="hiliteColor"'));
+});

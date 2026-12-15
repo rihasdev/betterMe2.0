@@ -1,10 +1,20 @@
 /* Standalone rich-text notebook. Persist only safe structured text, never HTML. */
 (function(root){
 'use strict';
-const tags=new Set(['p','div','br','b','strong','i','em','u','s','strike','h2','h3','ul','ol','li','blockquote','pre','code']);
+const tags=new Set(['p','div','br','b','strong','i','em','u','s','strike','h2','h3','ul','ol','li','blockquote','pre','code','span']);
 const MAX=500, MAX_BODY=100000, MAX_TOTAL=2000000;
 const object=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
 const iso=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(x)&&Number.isFinite(Date.parse(x));
+// Store only canonical RGB hex colors, never arbitrary CSS or HTML.
+function safeColor(value){
+  if(typeof value!=='string')return null;
+  const v=value.trim().toLowerCase();
+  if(/^#[0-9a-f]{6}$/.test(v))return v;
+  if(/^#[0-9a-f]{3}$/.test(v))return '#'+[...v.slice(1)].map(c=>c+c).join('');
+  const m=v.match(/^rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)$/);
+  if(m&&m.slice(1).every(n=>Number(n)<=255))return '#'+m.slice(1).map(n=>Number(n).toString(16).padStart(2,'0')).join('');
+  return null;
+}
 function cleanBody(body){
   let count=0;
   function walk(items,depth){
@@ -15,7 +25,10 @@ function cleanBody(body){
       if(!object(n)||!tags.has(n.tag))throw Error('Unsupported note formatting');
       const children=walk(n.children,depth+1);
       if(n.tag==='br'&&children.length)throw Error('Invalid line break');
-      return {tag:n.tag,children};
+      const out={tag:n.tag,children};
+      if(n.tag!=='br'&&n.color!==undefined){const color=safeColor(n.color);if(!color)throw Error('Invalid note color');out.color=color;}
+      if(n.tag!=='br'&&n.highlight!==undefined){const highlight=safeColor(n.highlight);if(!highlight)throw Error('Invalid note highlight');out.highlight=highlight;}
+      return out;
     });
   }
   const result=walk(body,0);
@@ -52,7 +65,14 @@ function fromDOM(root){
     const tag=node.tagName.toLowerCase();
     if(['script','style','iframe','object','svg','math','template','img','video','audio'].includes(tag))return [];
     const children=Array.from(node.childNodes).flatMap(n=>walk(n,depth+1));
-    return tags.has(tag)?[{tag,children:tag==='br'?[]:children}]:children;
+    const color=safeColor(node.style?.color|| (tag==='font'?node.getAttribute('color'):null));
+    const highlight=safeColor(node.style?.backgroundColor);
+    if(!tags.has(tag)&&!color&&!highlight)return children;
+    const out={tag:tags.has(tag)?tag:'span',children:tag==='br'?[]:children};
+    if(tag!=='br'&&color)out.color=color;
+    if(tag!=='br'&&highlight)out.highlight=highlight;
+    if(out.tag==='span'&&!color&&!highlight)return children;
+    return [out];
   }
   return cleanBody(Array.from(root.childNodes).flatMap(n=>walk(n,0)));
 }
@@ -61,6 +81,8 @@ function toDOM(root,body){
   function node(n){
     if(typeof n==='string')return doc.createTextNode(n);
     const el=doc.createElement(n.tag);
+    if(n.color)el.style.color=n.color;
+    if(n.highlight)el.style.backgroundColor=n.highlight;
     el.append(...n.children.map(node));return el;
   }
   root.replaceChildren(...cleanBody(body).map(node));
@@ -133,7 +155,7 @@ function mount({root,get,set}){
       editor.focus();const s=doc.getSelection();
       if(range&&editor.contains(range.startContainer)&&editor.contains(range.endContainer)){s.removeAllRanges();s.addRange(range)}
       else{const r=doc.createRange();r.selectNodeContents(editor);r.collapse(false);s.removeAllRanges();s.addRange(r)}
-      try{doc.execCommand('styleWithCSS',false,false);const ok=doc.execCommand(b.dataset.noteCommand,false,b.dataset.noteValue||null);if(!ok){tell('Formatting is not supported by this browser.');return}change();remember()}catch{tell('Formatting is not supported by this browser.')}
+      try{doc.execCommand('styleWithCSS',false,b.dataset.noteCommand==='hiliteColor');const ok=doc.execCommand(b.dataset.noteCommand,false,b.dataset.noteValue||null);if(!ok){tell('Formatting is not supported by this browser.');return}change();remember()}catch{tell('Formatting is not supported by this browser.')}
     };
   }
   editor.addEventListener('paste',e=>{
