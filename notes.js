@@ -56,6 +56,14 @@ function cleanBody(body){
        }
       if(n.tag==='br'&&children.length)throw Error('Invalid line break');
       const out={tag:n.tag,children};
+       if(n.checked!==undefined){
+         if(n.tag!=='li'||typeof n.checked!=='boolean')throw Error('Invalid checklist item');
+         out.checked=n.checked;
+       }
+       if(n.start!==undefined){
+         if(n.tag!=='ol'||!Number.isInteger(n.start)||n.start<1||n.start>999999)throw Error('Invalid list numbering');
+         if(n.start!==1)out.start=n.start;
+       }
       if(n.tag==='a'){const href=safeHref(n.href);if(!href)throw Error('Invalid note link');out.href=href;}
       if(n.tag!=='br'&&n.color!==undefined){const color=safeColor(n.color);if(!color)throw Error('Invalid note color');out.color=color;}
       if(n.tag!=='br'&&n.highlight!==undefined){const highlight=safeColor(n.highlight);if(!highlight)throw Error('Invalid note highlight');out.highlight=highlight;}
@@ -146,7 +154,7 @@ function merge(local,incoming,replace=false){
   for(const n of clean(incoming))if(!byId.has(n.id)||replace)byId.set(n.id,n);
   return clean([...byId.values()]);
 }
-function plain(body){return body.map(n=>typeof n==='string'?n:n.tag==='tr'?n.children.map(c=>plain(c.children).replace(/\n+$/,'')).join('\t')+'\n':plain(n.children)+(n.tag==='br'||['p','div','li','h2','h3','pre','blockquote'].includes(n.tag)?'\n':'')).join('')}
+function plain(body){return body.map(n=>typeof n==='string'?n:n.tag==='tr'?n.children.map(c=>plain(c.children).replace(/\n+$/,'')).join('\t')+'\n':(n.tag==='li'&&typeof n.checked==='boolean'?(n.checked?'[x] ':'[ ] '):'')+plain(n.children)+(n.tag==='br'||['p','div','li','h2','h3','pre','blockquote'].includes(n.tag)?'\n':'')).join('')}
 function readHTMLTable(table,walk,depth){
   const source=Array.from(table.rows),grid=[];
   if(!source.length)return null;
@@ -213,13 +221,66 @@ function textTable(text){
   checkTableSize(rows.length,width);
   return tableBody(rows.map(r=>r.map(v=>element('td',v?[v]:[element('br')]))));
 }
+// Parse Markdown and common clipboard list markers without executing pasted markup.
+function textLists(text){
+  const lines=text.replace(/\r\n?/g,'\n').split('\n'),body=[],stack=[];
+  let found=false,plainLines=[],fence=null;
+  function flush(){if(plainLines.length){body.push(plainLines.join('\n')+'\n');plainLines=[]}}
+  for(let i=0;i<lines.length;i++){
+    const line=lines[i],fenceMatch=line.match(/^\s*(`{3,}|~{3,})/);
+    if(fenceMatch){
+      if(!fence)fence=fenceMatch[1][0];else if(fence===fenceMatch[1][0])fence=null;
+      stack.length=0;plainLines.push(line);continue;
+    }
+    if(fence){stack.length=0;plainLines.push(line);continue}
+    const m=line.match(/^([ \t]*)([-+*•◦▪☐☑☒]|\d{1,6}[.)])[ \t]+(.*)$/);
+    // A tab inside the item text usually means spreadsheet cells, not a list.
+    if(!m||m[3].includes('\t')){
+      if(!line.trim()&&stack.length&&/^\s*(?:[-+*•◦▪]|\d{1,6}[.)])\s+/.test(lines[i+1]||''))continue;
+      stack.length=0;plainLines.push(line);continue;
+    }
+    found=true;flush();
+    const indent=m[1].replace(/\t/g,'    ').length,tag=/^\d/.test(m[2])?'ol':'ul';
+    const start=tag==='ol'?Number.parseInt(m[2],10):1;
+    while(stack.length&&stack.at(-1).indent>indent)stack.pop();
+    let level=stack.at(-1);
+    if(level&&level.indent===indent&&level.list.tag!==tag){stack.pop();level=stack.at(-1)}
+    if(!level||level.indent!==indent||level.list.tag!==tag){
+      const container=element(tag);
+      if(tag==='ol'&&start>1)container.start=start;
+      if(level&&level.last&&indent>level.indent)level.last.children.push(container);
+      else body.push(container);
+      level={indent,list:container,last:null};stack.push(level);
+      if(stack.length>12)throw Error('List nesting is too deep.');
+    }
+    let value=m[3],checked;
+    const task=value.match(/^\[([ xX])\](?:[ \t]+|$)(.*)$/);
+    if(task){checked=task[1].toLowerCase()==='x';value=task[2]}
+    else if(['☐','☑','☒'].includes(m[2]))checked=m[2]!=='☐';
+    const item=element('li',value?[value]:[element('br')]);
+    if(checked!==undefined)item.checked=checked;
+    level.list.children.push(item);level.last=item;
+  }
+  if(!found)return null;
+  if(plainLines.length&&plainLines.some(l=>l.length))body.push(plainLines.join('\n'));
+  return cleanBody(body);
+}
+function directCheckbox(item){
+  return item.querySelector?.(':scope > input[type="checkbox"], :scope > p > input[type="checkbox"], :scope > label > input[type="checkbox"]')||null;
+}
+function makeCheckbox(doc,checked){
+  const input=doc.createElement('input');input.type='checkbox';input.setAttribute('contenteditable','false');
+  input.setAttribute('aria-label','Mark item complete');input.dataset.noteCheck='true';input.checked=checked;
+  if(checked)input.setAttribute('checked','');
+  return input;
+}
 function fromDOM(root){
   function walk(node,depth,inTable=false){
     if(depth>32)throw Error('Note formatting is too deeply nested');
     if(node.nodeType===3)return [node.nodeValue||''];
     if(node.nodeType!==1)return [];
     const tag=node.tagName.toLowerCase();
-    if(['script','style','iframe','object','svg','math','template','img','video','audio'].includes(tag))return [];
+    if(['script','style','iframe','object','svg','math','template','img','video','audio','input','button','select','textarea'].includes(tag))return [];
     if(tag==='table'){
       if(inTable)return [node.textContent||'']; // Nested tables become text in the containing cell.
       const table=readHTMLTable(node,walk,depth);return table?[table]:[];
@@ -232,6 +293,14 @@ function fromDOM(root){
     const href=tag==='a'?safeHref(node.getAttribute('href')):null;
     const out={tag:tag==='a'&&!href?'span':tags.has(tag)?tag:'span',children:tag==='br'?[]:children};
     if(href)out.href=href;
+    if(tag==='ol'){
+      const start=Number(node.getAttribute('start'));
+      if(Number.isInteger(start)&&start>1&&start<=999999)out.start=start;
+    }
+    if(tag==='li'){
+      const checkbox=directCheckbox(node);
+      if(checkbox)out.checked=!!checkbox.checked;
+    }
     if(tag!=='br'&&color)out.color=color;
     if(tag!=='br'&&highlight)out.highlight=highlight;
     if(out.tag==='span'&&!color&&!highlight)return children;
@@ -247,6 +316,10 @@ function toDOM(root,body){
     if(n.tag==='a'){el.setAttribute('href',n.href);el.target='_blank';el.rel='noopener noreferrer';}
     if(n.color)el.style.color=n.color;
     if(n.highlight)el.style.backgroundColor=n.highlight;
+    if(n.tag==='ol'&&n.start)el.start=n.start;
+    if(n.tag==='li'&&typeof n.checked==='boolean'){
+      el.dataset.noteTask='true';el.append(makeCheckbox(doc,n.checked));
+    }
     el.append(...n.children.map(node));return el;
   }
   root.replaceChildren(...cleanBody(body).map(node));
@@ -263,6 +336,20 @@ function clipboardTable(doc,html,text){
   }
   const table=textTable(text);
   return table?cleanBody([table]):null;
+}
+function clipboardStructured(doc,html,text){
+  if(html&&html.length<=MAX_BODY*10&&/<(?:table|ul|ol)(?:\s|>)/i.test(html)){
+    const template=doc.createElement('template');template.innerHTML=html;
+    if(template.content.querySelector('table,ul,ol')){
+      const body=fromDOM(template.content);
+      const has=tag=>{const visit=nodes=>nodes.some(n=>typeof n!=='string'&&(tag.includes(n.tag)||visit(n.children)));return visit(body)};
+      if(has(['table','ul','ol']))return {body,hasTable:has(['table'])};
+    }
+  }
+  const lists=textLists(text);
+  if(lists)return {body:lists,hasTable:false};
+  const table=textTable(text);
+  return table?{body:cleanBody([table]),hasTable:true}:null;
 }
 function mount({root,get,set}){
   const doc=root.ownerDocument,$=id=>root.querySelector('#'+id);
@@ -477,8 +564,8 @@ function mount({root,get,set}){
     const n=current();panel.hidden=!n;empty.hidden=!!n;
     if(n){
       const signature=JSON.stringify(n);
-      if(rendered!==signature){title.value=n.title;toDOM(editor,n.body);rendered=signature;range=null;organizationUI()}
-    }else{selected=null;rendered=null;range=null;title.value='';editor.replaceChildren();organizationUI()}
+      if(rendered!==signature){title.value=n.title;toDOM(editor,n.body);rendered=signature;range=null;organizationUI();updateToolbar(null)}
+    }else{selected=null;rendered=null;range=null;title.value='';editor.replaceChildren();organizationUI();updateToolbar(null)}
     drawList();reviewUI();checkReminder();
   }
   function commit(next){
@@ -508,10 +595,23 @@ function mount({root,get,set}){
     const n=current();if(!n||!root.ownerDocument.defaultView.confirm('Delete this note from this device and synced copies?'))return;
     if(commit({...n,deleted:true,title:'',body:[],updatedAt:new Date(Math.max(Date.now(),Date.parse(n.updatedAt)+1)).toISOString()})){selected=null;focusMode(false);mobileEditor(false);$('notes-properties-pop').open=false;render();tell('Note deleted locally. Cloud sync will include the deletion.')}
   };
-  search.oninput=drawList;title.oninput=change;editor.oninput=change;
+  let continuingTask=null;
+  search.oninput=drawList;title.oninput=change;
+  editor.oninput=e=>{
+    if(e.inputType==='insertParagraph'&&continuingTask){
+      const item=activeListItem();
+      if(item&&item!==continuingTask)setTask(item,false);
+    }
+    continuingTask=null;change();
+  };
+  editor.addEventListener('change',e=>{
+    if(e.target.matches?.('input[data-note-check]')){
+      e.target.toggleAttribute('checked',e.target.checked);change();remember();
+    }
+  });
   function remember(){
     const s=doc.getSelection();
-    if(s?.rangeCount&&editor.contains(s.anchorNode)&&editor.contains(s.focusNode))range=s.getRangeAt(0).cloneRange();
+    if(s?.rangeCount&&editor.contains(s.anchorNode)&&editor.contains(s.focusNode)){range=s.getRangeAt(0).cloneRange();updateToolbar(s)}
   }
   editor.addEventListener('keyup',remember);editor.addEventListener('mouseup',remember);editor.addEventListener('input',remember);
   doc.addEventListener('selectionchange',remember);
@@ -521,6 +621,87 @@ function mount({root,get,set}){
     if(saved&&editor.contains(saved.startContainer)&&editor.contains(saved.endContainer)){s.removeAllRanges();s.addRange(saved)}
     else{const r=doc.createRange();r.selectNodeContents(editor);r.collapse(false);s.removeAllRanges();s.addRange(r)}
     return s;
+  }
+  function activeListItem(sel=doc.getSelection()){
+    const n=sel?.anchorNode,li=(n?.nodeType===1?n:n?.parentElement)?.closest('li');
+    return li&&editor.contains(li)?li:null;
+  }
+  function updateToolbar(sel){
+    const toggles=['bold','italic','underline','strikeThrough','insertOrderedList','insertUnorderedList'];
+    for(const b of root.querySelectorAll('[data-note-command][aria-pressed]')){
+      const cmd=b.dataset.noteCommand;let active=false;
+      if(sel&&toggles.includes(cmd)){try{active=doc.queryCommandState(cmd)}catch{}}
+      b.setAttribute('aria-pressed',String(active));
+    }
+    const li=activeListItem(sel);
+    $('note-checklist')?.setAttribute('aria-pressed',String(!!(li&&directCheckbox(li))));
+    for(const b of root.querySelectorAll('[data-list-action="indent"],[data-list-action="outdent"]')){
+      const enabled=!!li&&(b.dataset.listAction==='indent'?li.previousElementSibling?.tagName==='LI':li.parentElement?.parentElement?.tagName==='LI');
+      b.setAttribute('aria-disabled',String(!enabled));
+    }
+    const label=$('notes-block-label');
+    if(label){let cmd='';if(sel)try{cmd=String(doc.queryCommandValue('formatBlock')).toLowerCase()}catch{}label.textContent=({h2:'Heading 2',h3:'Heading 3',blockquote:'Quote',pre:'Code'})[cmd]||'Text'}
+  }
+  function setTask(item,checked){
+    let check=directCheckbox(item);
+    if(checked===null){check?.remove();delete item.dataset.noteTask;return}
+    if(!check){check=makeCheckbox(doc,checked);item.prepend(check)}
+    check.checked=checked;check.dataset.noteCheck='true';check.setAttribute('contenteditable','false');check.toggleAttribute('checked',checked);
+    item.dataset.noteTask='true';
+  }
+  function focusListItem(item){
+    editor.focus();const r=doc.createRange();r.setStart(item,directCheckbox(item)?1:0);r.collapse(true);
+    const s=doc.getSelection();s.removeAllRanges();s.addRange(r);remember();
+  }
+  function toggleChecklist(){
+    let s=restoreSelection(),item=activeListItem(s);
+    if(!item){
+      if(!doc.execCommand('insertUnorderedList',false,null))throw Error('List formatting is unavailable in this browser.');
+      s=doc.getSelection();item=activeListItem(s);
+    }
+    if(!item){tell('Place the cursor on a list item first.');return}
+    let items=[item];
+    if(s.rangeCount&&!s.isCollapsed){
+      const r=s.getRangeAt(0),selectedItems=Array.from(editor.querySelectorAll('li')).filter(li=>r.intersectsNode(li));
+      items=selectedItems.filter(li=>!selectedItems.some(other=>other!==li&&li.contains(other)));
+      if(!items.length)items=[item];
+    }
+    const remove=items.every(li=>!!directCheckbox(li));
+    for(const li of items){if(remove)setTask(li,null);else if(!directCheckbox(li))setTask(li,false)}
+    if(s.isCollapsed)focusListItem(item);change();remember();
+  }
+  function nestedList(item,tag){
+    const existing=Array.from(item.children).findLast(el=>el.tagName===tag);
+    if(existing)return existing;
+    const list=doc.createElement(tag);item.append(list);return list;
+  }
+  function changeIndent(action){
+    restoreSelection();const item=activeListItem();
+    if(!item){tell('Place the cursor in a list item first.');return false}
+    const list=item.parentElement;
+    if(!['UL','OL'].includes(list.tagName))return false;
+    if(action==='indent'){
+      const previous=item.previousElementSibling;
+      if(previous?.tagName!=='LI'){tell('The first item cannot be indented further.');return false}
+      let depth=0;for(let p=list;p&&p!==editor;p=p.parentElement)if(['UL','OL'].includes(p.tagName))depth++;
+      if(depth>=12){tell('Maximum list nesting reached.');return false}
+      nestedList(previous,list.tagName).append(item);
+    }else{
+      const parent=list.parentElement;
+      if(parent?.tagName!=='LI'){tell('This item is already at the top list level.');return false}
+      // Following siblings stay underneath the moved item, keeping document order.
+      const following=[];for(let n=item.nextElementSibling;n;n=n.nextElementSibling)if(n.tagName==='LI')following.push(n);
+      if(following.length)nestedList(item,list.tagName).append(...following);
+      parent.after(item);if(!list.querySelector(':scope > li'))list.remove();
+    }
+    focusListItem(item);change();remember();return true;
+  }
+  for(const b of root.querySelectorAll('[data-list-action]')){
+    b.addEventListener('mousedown',e=>e.preventDefault());
+    b.addEventListener('click',()=>{
+      if(!current())return;
+      try{if(b.dataset.listAction==='checklist')toggleChecklist();else changeIndent(b.dataset.listAction)}catch(e){tell(e.message)}
+    });
   }
   function selectedLink(s){
     const node=s?.anchorNode;
@@ -549,6 +730,7 @@ function mount({root,get,set}){
     b.onclick=()=>{
       if(!current())return;
       const s=restoreSelection();
+      if(b.closest('#notes-block-pop,#notes-link-pop'))b.closest('details').open=false;
       if(b.dataset.noteCommand==='openLink'){openLink(selectedLink(s));return}
       if(b.dataset.noteCommand==='createLink'){
         const existing=selectedLink(s),previous=existing?.getAttribute('href')||'';
@@ -587,14 +769,14 @@ function mount({root,get,set}){
   function afterTable(table){
     const p=doc.createElement('p');p.append(doc.createElement('br'));table.after(p);selectCell(p);return p;
   }
-  function insertTableContent(body){
+  function insertStructuredContent(body,hasTable=false){
     const cell=activeCell();
     // Never nest tables or overwrite existing cells when pasting a copied table.
-    if(cell)afterTable(cell.closest('table'));
+    if(cell&&hasTable)afterTable(cell.closest('table'));
     const container=doc.createElement('div');toDOM(container,body);
     // A trailing editable paragraph makes it easy to continue typing after a table.
     const tail=doc.createElement('p');tail.append(doc.createElement('br'));container.append(tail);
-    if(!doc.execCommand('insertHTML',false,container.innerHTML))throw Error('Table insertion is unavailable in this browser.');
+    if(!doc.execCommand('insertHTML',false,container.innerHTML))throw Error('Formatted insertion is unavailable in this browser.');
     change();remember();
   }
   function tableAction(action){
@@ -607,7 +789,7 @@ function mount({root,get,set}){
       if(!match){tell('Enter rows x columns, e.g. 3 x 3.');return}
       const rows=Number(match[1]),cols=Number(match[2]);checkTableSize(rows,cols);
       restoreSelection();
-      insertTableContent([tableBody(Array.from({length:rows},(_,r)=>Array.from({length:cols},()=>blankCell(r===0?'th':'td'))))]);
+      insertStructuredContent([tableBody(Array.from({length:rows},(_,r)=>Array.from({length:cols},()=>blankCell(r===0?'th':'td'))))],true);
       return;
     }
     const cell=activeCell();
@@ -651,8 +833,27 @@ function mount({root,get,set}){
     });
   }
   editor.addEventListener('keydown',e=>{
-    if(e.key!=='Tab'||e.ctrlKey||e.altKey||e.metaKey)return;
-    const cell=activeCell();if(!cell)return;
+    if(e.ctrlKey||e.altKey||e.metaKey||e.target.matches?.('input[data-note-check]'))return;
+    if(e.key==='Enter'&&!e.shiftKey){
+      const item=activeListItem();
+      continuingTask=item&&directCheckbox(item)?item:null;
+      if(continuingTask&&!item.textContent.trim()&&!item.querySelector('ul,ol,table')){
+        setTask(item,null);continuingTask=null;change();
+      }
+      return;
+    }
+    if(e.key!=='Tab')return;
+    const cell=activeCell();
+    if(!cell){
+      const item=activeListItem();
+      if(item&&doc.getSelection().isCollapsed){
+        const action=e.shiftKey?'outdent':'indent';
+        if((action==='indent'&&item.previousElementSibling?.tagName==='LI')||(action==='outdent'&&item.parentElement?.parentElement?.tagName==='LI')){
+          e.preventDefault();try{changeIndent(action)}catch(err){tell(err.message)}
+        }
+      }
+      return;
+    }
     const table=cell.closest('table'),cells=Array.from(table.rows).flatMap(r=>Array.from(r.cells)),index=cells.indexOf(cell),next=cells[index+(e.shiftKey?-1:1)];
     if(next){e.preventDefault();selectCell(next)}
     else if(!e.shiftKey){e.preventDefault();try{tableAction('row-after')}catch{selectCell(afterTable(table));change()}}
@@ -661,8 +862,8 @@ function mount({root,get,set}){
     e.preventDefault();const text=e.clipboardData?.getData('text/plain')||'',html=e.clipboardData?.getData('text/html')||'';
     if(text.length>MAX_BODY||html.length>MAX_BODY*10){tell('Paste is too large. Split it into smaller notes.');return}
     try{
-      const table=clipboardTable(doc,html,text);
-      if(table){insertTableContent(table);return}
+      const structured=clipboardStructured(doc,html,text);
+      if(structured){insertStructuredContent(structured.body,structured.hasTable);return}
       const href=safeHref(text);
       if(href){if(!insertLink(href,text.trim()))doc.execCommand('insertText',false,text)}
       else doc.execCommand('insertText',false,text);
@@ -672,6 +873,6 @@ function mount({root,get,set}){
   editor.addEventListener('drop',e=>e.preventDefault());
   render();return {render,leave:()=>{focusMode(false);for(const d of root.querySelectorAll('.notes-pop[open]'))d.open=false}};
 }
-const api={clean,cleanBody,conflicts,merge,plain,mount,safeHref,scheduleReview,dueNotes,filterNotes,captureNote,textTable,clipboardTable,fromDOM,toDOM};
+const api={clean,cleanBody,conflicts,merge,plain,mount,safeHref,scheduleReview,dueNotes,filterNotes,captureNote,textTable,clipboardTable,textLists,clipboardStructured,fromDOM,toDOM};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.BetterMeNotes=api;
 })(globalThis);
